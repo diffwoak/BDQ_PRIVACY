@@ -1,0 +1,28 @@
+# Python artifacts
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Results / outputs
+results/
+actionAblation/
+privacyAblation/
+KTHresults/
+out/
+tmp/
+
+# Large archives / datasets
+*.tar.gz
+*.zip
+*.7z
+
+# Model checkpoint / weights
+*.pth
+*.ckpt
+*.h5
+
+# Data splits / caches
+train.txt
+val.txt
+SBU_splits/
