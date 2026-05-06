@@ -177,8 +177,8 @@ class VideoDataSet(data.Dataset):
                 for i in range(3, len(item)):
                     labels.append(float(item[i]))
                 '''
-                labels_actors.append(float(item[3]))
-                labels_action.append(float(item[4])) 
+                labels_actors.append(int(float(item[3])))
+                labels_action.append(int(float(item[4]))) 
                 
                 labels_actors = labels_actors[0] if len(labels_actors) == 1 else labels_actors
                 labels_action = labels_action[0] if len(labels_action) == 1 else labels_action

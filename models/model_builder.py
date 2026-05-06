@@ -1,5 +1,5 @@
-from . import i3d, i3dBDQ, i3d_resnet, resnet, inception_v1
-
+from . import i3d, i3dBDQ, i3d_pretrain, i3d_resnet, resnet, inception_v1
+from .threed_models.CSPNet import cspnet
 
 MODEL_TABLE = {
     # 's3d': s3d,
@@ -7,10 +7,11 @@ MODEL_TABLE = {
     # 's3d_resnet': s3d_resnet,
     'i3dBDQ': i3dBDQ,
     # 'downsample': i3dDownsample,
+    'cspnet': cspnet,
     'i3d_resnet': i3d_resnet,
     'resnet': resnet,
-    'inception_v1': inception_v1
-
+    'inception_v1': inception_v1,
+    'i3d_pretrain':i3d_pretrain
 }
 
 

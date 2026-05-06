@@ -246,7 +246,7 @@ class ResNet(nn.Module):
         return name
 
 
-def resnet(depth, num_classes, without_t_stride, groups, temporal_module_name,
+def resnet(depth, num_classes, without_t_stride, groups, frames_per_group, temporal_module_name,
            dw_conv, blending_frames, blending_method, dropout, pooling_method,
            imagenet_pretrained=True, **kwargs):
 
@@ -256,7 +256,8 @@ def resnet(depth, num_classes, without_t_stride, groups, temporal_module_name,
                               blending_method=blending_method) if temporal_module_name is not None \
         else None
 
-    model = ResNet(depth, num_frames=groups, num_classes=num_classes,
+    num_frames = groups * frames_per_group
+    model = ResNet(depth, num_frames=num_frames, num_classes=num_classes,
                    without_t_stride=without_t_stride,
                    temporal_module=temporal_module, dropout=dropout,
                    pooling_method=pooling_method)

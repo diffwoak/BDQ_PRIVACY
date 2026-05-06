@@ -1,8 +1,9 @@
 
 # from models.threed_models.s3d import s3d
 # from models.threed_models.s3d_resnet import s3d_resnet
-from models.threed_models.i3d import i3d,i3dBDQ
+from models.threed_models.i3d import i3d,i3dBDQ,i3d_pretrain
 from models.threed_models.i3d_resnet import i3d_resnet
+from models.threed_models.CSPNet import cspnet
 
 from models.twod_models.resnet import resnet
 from models.twod_models.inception_v1 import inception_v1
@@ -14,6 +15,8 @@ __all__ = [
     's3d',
     'i3d',
     'i3dBDQ',
+    'i3d_pretrain',
+    'cspnet',
     's3d_resnet',
     'i3d_resnet',
     'resnet',

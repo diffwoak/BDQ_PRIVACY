@@ -60,6 +60,25 @@ DATASET_CONFIG = {
         'image_tmpl': '{:05d}.jpg',
         'filter_video': 0
     },
+    'UCF101_mvd': {
+        'num_classes': 101,
+        'train_list_name': 'ucf101_train_split_1_videos.txt',
+        'val_list_name': 'ucf101_val_split_1_videos.txt',
+        'test_list_name': 'ucf101_val_split_1_videos.txt',
+        'filename_seperator': ",",
+        'image_tmpl': '{:06d}.png',
+        'filter_video': 3
+    },
+    'UCF101': {
+        'num_classes': 101,
+        'train_list_name': 'train.txt',
+        'val_list_name': 'val.txt',
+        'test_list_name': 'val.txt',
+        'filename_seperator': ",",
+        'image_tmpl': '{:06d}.png',
+        'filter_video': 3
+    }
+    
 }
 
 

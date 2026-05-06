@@ -5,6 +5,7 @@ import time
 import sys
 import warnings
 
+import torchvision.models as models
 import torch
 import torch.nn as nn
 import torch.nn.parallel
@@ -303,13 +304,23 @@ def main_worker(gpu, ngpus_per_node, args):
     # kinetics_path = '
     # kinetics_path = "../i3d_imagenet-pretrained-r50_8xb8-32x2x1-100e_kinetics400-rgb_20220812-e213c223.pth"
     kinetics_path = "./resnet50-19c8e357.pth"
-    state_dict = torch.load(kinetics_path)
+    if os.path.exists(kinetics_path):
+        state_dict = torch.load(kinetics_path)
+    else:
+        print("Pretrained weights file not found. Loading from torchvision.models.resnet50(pretrained=True)...")
+        resnet50 = models.resnet50(pretrained=True)
+        state_dict = resnet50.state_dict()
     new_model_state_dict = model_target.state_dict()
     state_d = inflate_from_2d_model(state_dict, new_model_state_dict,skipped_keys=['fc'])
     model_target.load_state_dict(state_d, strict=False)
     model_target = model_target.cuda(args.gpu)
 
-    state_dict = torch.load(kinetics_path)
+    if os.path.exists(kinetics_path):
+        state_dict = torch.load(kinetics_path)
+    else:
+        print("Pretrained weights file not found. Loading from torchvision.models.resnet50(pretrained=True)...")
+        resnet50 = models.resnet50(pretrained=True)
+        state_dict = resnet50.state_dict()
     new_model_state_dict = model_target1.state_dict()
     state_d = inflate_from_2d_model(state_dict, new_model_state_dict, skipped_keys=['fc'])
     model_target1.load_state_dict(state_d, strict=False)
@@ -320,7 +331,12 @@ def main_worker(gpu, ngpus_per_node, args):
 
     sys.stdout.flush()
     imagenet_path = "./resnet50-19c8e357.pth"
-    checkpoint = torch.load(imagenet_path)
+    if os.path.exists(imagenet_path):
+        checkpoint = torch.load(imagenet_path)
+    else:
+        print("Pretrained weights file not found. Loading from torchvision.models.resnet50(pretrained=True)...")
+        resnet50 = models.resnet50(pretrained=True)
+        checkpoint = resnet50.state_dict()
     model_budget.load_state_dict(checkpoint, strict= False)
     model_budget = model_budget.cuda(args.gpu)
 
@@ -350,7 +366,7 @@ def main_worker(gpu, ngpus_per_node, args):
 
         params = model_target1.parameters()
         optimizer = torch.optim.SGD(params, args.lr, momentum=args.momentum, weight_decay=args.weight_decay, nesterov=args.nesterov)
-        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7, verbose=True)
+        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7)
 
         for epoch in range(args.start_epoch, total_epochs):
             print('\n Running Target Model Now')
@@ -399,7 +415,7 @@ def main_worker(gpu, ngpus_per_node, args):
         
         params = model_budget1.parameters()
         optimizer = torch.optim.SGD(params, args.lr, momentum=args.momentum, weight_decay=args.weight_decay, nesterov=args.nesterov)
-        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7, verbose=True)
+        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7)
 
         for epoch in range(args.start_epoch, total_epochs):
             print('\n Running Budget Model Now')

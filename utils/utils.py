@@ -14,7 +14,7 @@ import torch.utils.data
 import torch.utils.data.distributed
 import torchvision.transforms as transforms
 from tqdm import tqdm
-from .video_transforms import (GroupRandomHorizontalFlip,
+from .video_transforms import (GroupRandomHorizontalFlip, 
                                GroupMultiScaleCrop, GroupScale, GroupCenterCrop, GroupRandomCrop,
                                GroupNormalize, Stack, ToTorchFormatTensor, GroupRandomScale)
 import random
@@ -89,6 +89,9 @@ def get_augmentor(is_train, image_size, mean=None,
                 GroupRandomScale(scale_range),
                 GroupRandomCrop(image_size),
             ]
+        elif version == 'v3':
+            augments += [GroupMultiScaleCrop(image_size, [1, .875])]
+            # augments += [GroupRandomGaussianNoise(sigma=0.01)]
         augments += [GroupRandomHorizontalFlip(is_flow=is_flow)]
     else:
         scaled_size = image_size if disable_scaleup else int(image_size / 0.875 + 0.5)
@@ -183,6 +186,9 @@ def train(data_loader, model_degrad, model_target, model_budget, optimizer_t, op
             loss_target = train_criterion(output_target, target_action)
             entropy_budget = train_entropy_criterion(F.softmax(output_budget, dim=1))
             loss_t = loss_target - alhpa * entropy_budget + 1000.    # 最小化目标任务，最大化隐私开销
+            
+            # if i == 1:
+            #     print(f'loss_target:{loss_target},\tentropy_budget:{entropy_budget}')
             loss_t.backward()
             optimizer_t.step()
 
@@ -330,10 +336,27 @@ def train1(data_loader, model_degrad, model_target1, model_budget1, optimizer, t
     if dist.is_initialized():
         data_loader.sampler.set_epoch(epoch)
 
-    # fix encoder, and train target and privacy net
-    model_degrad.train()
-    model_target1.train()
-    model_budget1.train()
+    # fix encoder: freeze model_degrad (prevent BN running-stat updates and grad updates)
+    orig_degrad_train = model_degrad.training
+    # set eval to stop BatchNorm running statistics updates
+    model_degrad.eval()
+    # save and disable requires_grad for all params to avoid accidental updates
+    orig_requires = [p.requires_grad for p in model_degrad.parameters()]
+    for p in model_degrad.parameters():
+        p.requires_grad = False
+    # save original train/eval states for target and budget and set modes according to step
+    orig_target_train = model_target1.training
+    orig_budget_train = model_budget1.training
+    # ensure the model we want to train is in train mode and the other in eval to avoid BN updates
+    if step == 'target':
+        model_target1.train()
+        model_budget1.eval()
+    elif step == 'budget':
+        model_budget1.train()
+        model_target1.eval()
+    else:
+        model_target1.train()
+        model_budget1.train()
     #model_reconst.train()
 
     end = time.time()
@@ -363,16 +386,34 @@ def train1(data_loader, model_degrad, model_target1, model_budget1, optimizer, t
                 num_image = C_T // 3 
                 images = images.reshape(B, num_image, 3, H, W)
                 images= torch.transpose(images,1,2)
-                output_target = model_target1(images)
                 r = random.randint(0,images.size(2)-1)
-                output_budget = model_budget1(images[:,:,r,:,:]) 
+                if step == 'target':
+                    output_target = model_target1(images)
+                    with torch.no_grad():
+                        output_budget = model_budget1(images[:,:,r,:,:])
+                elif step == 'budget':
+                    with torch.no_grad():
+                        output_target = model_target1(images)
+                    output_budget = model_budget1(images[:,:,r,:,:])
+                else:
+                    output_target = model_target1(images)
+                    output_budget = model_budget1(images[:,:,r,:,:]) 
             else:
                 with torch.no_grad():
                     output_degrad, bias = model_degrad(images)
 
-                output_target = model_target1(output_degrad)
                 r = random.randint(0,output_degrad.size(2)-1)
-                output_budget = model_budget1(output_degrad[:,:,r,:,:]) 
+                if step == 'target':
+                    output_target = model_target1(output_degrad)
+                    with torch.no_grad():
+                        output_budget = model_budget1(output_degrad[:,:,r,:,:])
+                elif step == 'budget':
+                    with torch.no_grad():
+                        output_target = model_target1(output_degrad)
+                    output_budget = model_budget1(output_degrad[:,:,r,:,:])
+                else:
+                    output_target = model_target1(output_degrad)
+                    output_budget = model_budget1(output_degrad[:,:,r,:,:])
 
             loss_target = train_criterion(output_target, target_action)
             loss_budget = train_criterion(output_budget, target_actor) 
@@ -412,6 +453,13 @@ def train1(data_loader, model_degrad, model_target1, model_budget1, optimizer, t
             if i > steps_per_epoch:
                 break
 
+    # restore original requires_grad and training mode for model_degrad
+    for p, req in zip(model_degrad.parameters(), orig_requires):
+        p.requires_grad = req
+    model_degrad.train(orig_degrad_train)
+    # restore original train/eval modes for target and budget
+    model_target1.train(orig_target_train)
+    model_budget1.train(orig_budget_train)
     return top1_target.avg, top5_target.avg, top1_budget.avg, top5_budget.avg, losses.avg, batch_time.avg, data_time.avg, num_batch
 
 
@@ -432,7 +480,13 @@ def validate1(data_loader, model_degrad, model_target1, model_budget1, train_cri
     top5_budget= AverageMeter()
 
     # switch to evaluate mode
+    # ensure model_degrad is in eval mode to avoid changing BN running stats
+    orig_degrad_train = model_degrad.training
     model_degrad.eval()
+    # disable grads for safety and restore later
+    orig_requires = [p.requires_grad for p in model_degrad.parameters()]
+    for p in model_degrad.parameters():
+        p.requires_grad = False
     model_target1.eval()
     model_budget1.eval()
 
@@ -532,6 +586,10 @@ def validate1(data_loader, model_degrad, model_target1, model_budget1, train_cri
 
     if anony == True:
         print(bias)
+    # restore original requires_grad and training mode for model_degrad
+    for p, req in zip(model_degrad.parameters(), orig_requires):
+        p.requires_grad = req
+    model_degrad.train(orig_degrad_train)
     return top1_target.avg, top5_target.avg, top1_budget.avg, top5_budget.avg, losses.avg, batch_time.avg
 
 

@@ -82,7 +82,7 @@ class FreqRemovalModule(nn.Module):
         gaussian_filter = torch.exp(-(distance**2)/(2 * sigma**2))
         # print(f'{gaussian_filter.sum()=}')
         # gaussian_filter = gaussian_filter / gaussian_filter.sum() # 绝对不能归一化
-        self.filter = nn.Parameter(gaussian_filter) # 归一化并包装为可学习参数
+        self.filter = nn.Parameter(gaussian_filter) # 归一化并包装为可学习参数（整个高斯核）
         # print(f'{self.filter=}')
 
     def forward(self, x):
@@ -164,10 +164,80 @@ class FreqRemovalModule2(nn.Module):
                     x_recon[b, c, t, :, :] = frame_recon
 
         return x_recon
-    
+
+class FreqRemovalModulePerChannel(nn.Module):
+    def __init__(self, num_channels=3, image_size=224, init_cutoff_freq=1.0):
+        """
+        :param num_channels: 输入张量的通道数 C（例如 RGB 为 3）
+        :param image_size: 输入图像尺寸（假设 H == W）
+        :param init_cutoff_freq: 截止频率比例的初始值（所有通道相同，之后可独立学习）
+        """
+        super(FreqRemovalModulePerChannel, self).__init__()
+        self.num_channels = num_channels
+        self.image_size = image_size
+        
+        # 可学习参数：每个通道一个截止频率 (标量向量)
+        # 形状为 (num_channels,)
+        self.cutoff_freq = nn.Parameter(torch.full((num_channels,), init_cutoff_freq, dtype=torch.float32))
+        
+        # 预计算频域距离网格（与图像尺寸有关，固定）
+        center = (image_size - 1) / 2
+        x = torch.linspace(-center, center, image_size)
+        y = torch.linspace(-center, center, image_size)
+        xx, yy = torch.meshgrid(x, y, indexing='xy')
+        distance = torch.sqrt(xx**2 + yy**2)  # (H, W)
+        # 注册为 buffer，使其随模型自动移动设备且不参与梯度更新
+        self.register_buffer('distance', distance)
+
+    def forward(self, x):
+        """
+        x: 输入张量，形状 (B, C, T, H, W)
+        B: batch size, C: 通道数（必须等于 self.num_channels）
+        T: 时间帧数, H: 高度, W: 宽度（H=W=self.image_size）
+        返回: 低通滤波后的张量，形状同 x
+        """
+        B, C, T, H, W = x.shape
+        assert C == self.num_channels, f"输入通道数 {C} 与预设 {self.num_channels} 不匹配"
+        assert H == W == self.image_size, f"图像尺寸 {H}x{W} 与预设 {self.image_size}x{self.image_size} 不匹配"
+        
+        # 计算每个通道的高斯低通滤波器 (形状: C, H, W)
+        # sigma_c = cutoff_freq_c * image_size * 0.5
+        sigma = self.cutoff_freq * self.image_size * 0.5  # (C,)
+        # 将 sigma 形状调整为 (C, 1, 1) 以便广播
+        sigma = sigma.view(C, 1, 1)
+        # 距离网格 (H, W) 需要扩展到 (1, H, W)
+        distance = self.distance.unsqueeze(0)  # (1, H, W)
+        # 高斯滤波器: exp(-d^2 / (2 * sigma^2))
+        # 最终形状 (C, H, W)
+        gaussian_filter = torch.exp(-(distance ** 2) / (2 * sigma ** 2))
+        
+        # 为了方便批量 FFT，将视频维度合并为 (B*T, C, H, W)
+        # 先交换维度: (B, C, T, H, W) -> (B, T, C, H, W) -> (B*T, C, H, W)
+        x_reshaped = x.permute(0, 2, 1, 3, 4).contiguous()  # (B, T, C, H, W)
+        x_flat = x_reshaped.view(B * T, C, H, W)  # (B*T, C, H, W)
+        
+        # 转换到频域 (2D FFT)
+        freq = torch.fft.fft2(x_flat)                 # (B*T, C, H, W) 复数
+        freq_shift = torch.fft.fftshift(freq, dim=(-2, -1))  # 低频移到中心
+        
+        # 应用通道独立的滤波器
+        # gaussian_filter 形状 (C, H, W) -> 添加 batch 维度 (1, C, H, W)
+        # 广播乘法: (B*T, C, H, W) * (1, C, H, W) -> (B*T, C, H, W)
+        freq_filtered = freq_shift * gaussian_filter.unsqueeze(0)
+        
+        # 逆变换回空间域
+        freq_ishift = torch.fft.ifftshift(freq_filtered, dim=(-2, -1))
+        x_filtered_flat = torch.fft.ifft2(freq_ishift).real  # (B*T, C, H, W)
+        
+        # 恢复原始形状 (B, C, T, H, W)
+        x_filtered = x_filtered_flat.view(B, T, C, H, W).permute(0, 2, 1, 3, 4).contiguous()
+        
+        return x_filtered
+
+
 class Anonymizer(nn.Module):
     def __init__(self,  kernel_size=11, sig_scale=5, num_filters=4, kernel_path=None, learn_noise=True, mxp=False,
-                 quantize_bits=4, quantize=True, avg=False, mode='bilinear'):
+                 quantize_bits=4, quantize=True, avg=False, mode='bilinear', init_cutoff_freq=0.4):
         super(Anonymizer, self).__init__()
         self.gauss = GaussianSmoothing(3,5,3)
         self.kernel_size = kernel_size
@@ -179,8 +249,9 @@ class Anonymizer(nn.Module):
         # bias: 生成一个等间距的 0-15  ->  0-14 , 初值:  0.5 ... 14.5
         self.levels = np.linspace(0, 2 ** self.bits - 1, 2 ** self.bits, dtype='float32')[:-1]
         # level: [ 0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12., 13., 14.]
-        # self.freqDomain = FreqRemovalModule(224, 0.8)
-        self.freqDomain = FreqRemovalModule2(224, 1.0)
+        # self.freqDomain = FreqRemovalModule(224, init_cutoff_freq)
+        # self.freqDomain = FreqRemovalModule2(224, init_cutoff_freq)
+        self.freqDomain = FreqRemovalModulePerChannel(3, 224, init_cutoff_freq)
 
 
     def forward(self, x):
@@ -279,10 +350,9 @@ class BDQ(nn.Module):
         return y, self.bias
     
 
-def Anonymizer_constructor():
-    """Constructs a BDQ model.
-    """
-    model = Anonymizer()
+def Anonymizer_constructor(init_cutoff_freq=0.4):
+    """Constructs an Anonymizer model with the given initial cutoff frequency."""
+    model = Anonymizer(init_cutoff_freq=init_cutoff_freq)
     return model
 
 

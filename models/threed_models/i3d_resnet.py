@@ -5,8 +5,9 @@ import torch.utils.model_zoo as model_zoo
 import torch.nn.functional as F
 
 from models.inflate_from_2d_model import inflate_from_2d_model
+from pytorchvideo.models.hub import i3d_r50 as pytorchvideo_i3d_r50_fn
 
-__all__ = ['i3d_resnet']
+__all__ = ['i3d_resnet', 'i3d_resnet50', 'i3d_resnet101', 'pytorchvideo_i3d_r50']
 
 model_urls = {
     'resnet18': 'https://download.pytorch.org/models/resnet18-5c106cde.pth',
@@ -101,17 +102,12 @@ class Bottleneck(nn.Module):
 
 
 class I3D_ResNet(nn.Module):
-    def __init__(self, depth, num_classes=1000, dropout=0.5, without_t_stride=False,
+    def __init__(self, block, layers, num_classes=1000, dropout=0.5, without_t_stride=False,
                  zero_init_residual=False):
         super(I3D_ResNet, self).__init__()
-        layers = {
-            18: [2, 2, 2, 2],
-            34: [3, 4, 6, 3],
-            50: [3, 4, 6, 3],
-            101: [3, 4, 23, 3],
-            152: [3, 8, 36, 3]}[depth]
-        block = BasicBlock if depth < 50 else Bottleneck
-        self.depth = depth
+        self.block = block
+        self.layers = layers
+        self.depth = {(2, 2, 2, 2): 18, (3, 4, 6, 3): 34 if block == BasicBlock else 50, (3, 4, 23, 3): 101, (3, 8, 36, 3): 152}[tuple(layers)]
         self.without_t_stride = without_t_stride
         self.inplanes = 64
         self.t_s = 1 if without_t_stride else 2
@@ -208,8 +204,28 @@ class I3D_ResNet(nn.Module):
         return logits
 
 
-def i3d_resnet(depth, num_classes, dropout, without_t_stride, **kwargs):
-    model = I3D_ResNet(depth, num_classes=num_classes, dropout=dropout, without_t_stride=without_t_stride)
+def i3d_resnet(depth, num_classes, dropout, without_t_stride,
+               use_pytorchvideo=False, pytorchvideo_pretrained=False,
+               pytorchvideo_progress=True, **kwargs):
+    if use_pytorchvideo:
+        if depth != 50:
+            print(f'Warning: pytorchvideo i3d_r50 only supports depth=50, overriding depth={depth} to depth=50')
+            depth = 50
+        return pytorchvideo_i3d_r50(
+            pretrained=pytorchvideo_pretrained,
+            num_classes=num_classes,
+            progress=pytorchvideo_progress,
+            dropout=dropout,
+            **{k: v for k, v in kwargs.items() if k not in ['pytorchvideo_pretrained', 'pretrained']})
+
+    layers = {
+        18: [2, 2, 2, 2],
+        34: [3, 4, 6, 3],
+        50: [3, 4, 6, 3],
+        101: [3, 4, 23, 3],
+        152: [3, 8, 36, 3]}[depth]
+    block = BasicBlock if depth < 50 else Bottleneck
+    model = I3D_ResNet(block, layers, num_classes=num_classes, dropout=dropout, without_t_stride=without_t_stride)
 
     new_model_state_dict = model.state_dict()
     state_dict = model_zoo.load_url(model_urls['resnet{}'.format(depth)],
@@ -220,11 +236,29 @@ def i3d_resnet(depth, num_classes, dropout, without_t_stride, **kwargs):
     return model
 
 
-if __name__ == '__main__':
-    from torchsummary import torchsummary
-    model = i3d_resnet(50, 400, 0.5, without_t_stride=False)
+def pytorchvideo_i3d_r50(pretrained=False, num_classes=400, progress=True, dropout=0.5, **kwargs):
+    if pretrained:
+        model = pytorchvideo_i3d_r50_fn(pretrained=True, progress=progress)
+        if num_classes != 400:
+            if hasattr(model.blocks[-1], 'proj'):
+                in_features = model.blocks[-1].proj.in_features
+                model.blocks[-1].proj = nn.Linear(in_features, num_classes)
+            else:
+                raise RuntimeError('Unable to adjust pytorchvideo i3d_r50 output layer for num_classes={}'.format(num_classes))
+        if hasattr(model.blocks[-1], 'dropout'):
+            model.blocks[-1].dropout.p = dropout
+    else:
+        model = pytorchvideo_i3d_r50_fn(
+            pretrained=False,
+            progress=progress,
+            model_num_class=num_classes,
+            dropout_rate=dropout,
+            **kwargs)
+    return model
 
-    dummy_data = (3, 64, 224, 224)
-    model.eval()
-    model_summary = torchsummary.summary(model, input_size=dummy_data)
-    print(model_summary)
+
+def i3d_resnet50(num_classes, dropout=0.5, without_t_stride=False, **kwargs):
+    return i3d_resnet(50, num_classes, dropout, without_t_stride, **kwargs)
+
+def i3d_resnet101(num_classes, dropout=0.5, without_t_stride=False, **kwargs):
+    return i3d_resnet(101, num_classes, dropout, without_t_stride, **kwargs)

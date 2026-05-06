@@ -15,6 +15,7 @@ import torch.multiprocessing as mp
 from torch.optim import lr_scheduler
 import torch.nn.functional as F
 import csv
+import torchvision.models as models
 
 from models._internally_replaced_utils import load_state_dict_from_url
 from models.inflate_from_2d_model import inflate_from_2d_model
@@ -194,7 +195,12 @@ def main_worker(gpu, ngpus_per_node, args):
         if args.rank == 0:
             print("=> using pre-trained model '{}'".format(arch_name))
         checkpoint = torch.load(args.pretrained, map_location='cpu')
-        model.load_state_dict(checkpoint['state_dict'], strict=False)
+        state_dict = checkpoint.get('state_dict', checkpoint)
+        if args.backbone_net == 'cspnet':
+            model_target.load_state_dict(state_dict, strict=False)
+            model_target1.load_state_dict(state_dict, strict=False)
+        else:
+            model.load_state_dict(state_dict, strict=False)
         del checkpoint  # dereference seems crucial
         torch.cuda.empty_cache()
     else:
@@ -253,13 +259,21 @@ def main_worker(gpu, ngpus_per_node, args):
     val_entropy_criterion = EntropyLoss().cuda(args.gpu)
     reconst_criterion = nn.MSELoss().cuda(args.gpu)
 
+
+    norm_value= 255
+    if args.augmentor_ver == 'v3':
+        norm_cfg = {'mean': [0.5, 0.5, 0.5], 'std': [0.5, 0.5, 0.5]}
+        # norm_cfg = {'mean': [110.63666788 / norm_value, 103.16065604 / norm_value, 96.29023126 / norm_value],
+        #             'std': [38.7568578 / norm_value, 37.88248729 / norm_value, 40.02898126 / norm_value]}
+    else:
+        norm_cfg = {'mean': [110.63666788 / norm_value, 103.16065604 / norm_value, 96.29023126 / norm_value],
+                    'std': [38.7568578 / norm_value, 37.88248729 / norm_value, 40.02898126 / norm_value]}
+
     # Data loading code
     val_list = os.path.join(args.datadir, val_list_name)
-    norm_value= 255
-    val_augmentor = get_augmentor(False, args.input_size, scale_range=args.scale_range, mean=[110.63666788 / norm_value, 103.16065604 / norm_value, 96.29023126 / norm_value],
-                                  std=[38.7568578 / norm_value, 37.88248729 / norm_value, 40.02898126 / norm_value], disable_scaleup=args.disable_scaleup,
+    val_augmentor = get_augmentor(False, args.input_size, scale_range=args.scale_range, **norm_cfg, disable_scaleup=args.disable_scaleup,
                                   threed_data=args.threed_data,
-                                  is_flow=True if args.modality == 'flow' else False,
+                                  is_flow=True if args.modality == 'flow' or args.augmentor_ver == 'v3' else False,
                                   version=args.augmentor_ver)
     val_dataset = VideoDataSet(args.datadir, val_list, args.groups, args.frames_per_group, # 采样 groups=16 组 图片，每组 frames_per_group=1 帧
                                num_clips=args.num_clips,
@@ -267,15 +281,16 @@ def main_worker(gpu, ngpus_per_node, args):
                                dense_sampling=args.dense_sampling,
                                transform=val_augmentor, is_train=False, test_mode=False,  # test模式不加载label
                                seperator=filename_seperator, filter_video=filter_video)
-    val_loader = build_dataflow(val_dataset, is_train=False, batch_size=args.batch_size,
-                                workers=args.workers,
-                                is_distributed=args.distributed)
+    val_loader = build_dataflow(val_dataset, is_train=False, batch_size=len(val_dataset), #args.batch_size,
+                                workers=0,#args.workers,
+                                is_distributed=False)#args.distributed)
 
     log_folder = os.path.join(args.logdir, arch_name)
-    if args.rank == 0:
-        if not os.path.exists(log_folder):
-            os.makedirs(log_folder)
+    
     if args.evaluate:
+        if args.rank == 0:
+            if not os.path.exists(log_folder):
+                os.makedirs(log_folder)
         val_top1, val_top5, val_losses, val_speed = validate(val_loader, model, val_criterion,
                                                              gpu_id=args.gpu)
         if args.rank == 0:
@@ -292,11 +307,10 @@ def main_worker(gpu, ngpus_per_node, args):
         return
 
     train_list = os.path.join(args.datadir, train_list_name)
-    train_augmentor = get_augmentor(False, args.input_size, scale_range=args.scale_range, mean=[110.63666788 / norm_value, 103.16065604 / norm_value, 96.29023126 / norm_value],
-                                  std=[38.7568578 / norm_value, 37.88248729 / norm_value, 40.02898126 / norm_value],
+    train_augmentor = get_augmentor(False, args.input_size, scale_range=args.scale_range, **norm_cfg,
                                     disable_scaleup=args.disable_scaleup,
                                     threed_data=args.threed_data,
-                                    is_flow=True if args.modality == 'flow' else False,
+                                    is_flow=True if args.modality == 'flow' or args.augmentor_ver == 'v3' else False,
                                     version=args.augmentor_ver)
     train_dataset = VideoDataSet(args.datadir, train_list, args.groups, args.frames_per_group,
                                  num_clips=args.num_clips,
@@ -310,27 +324,37 @@ def main_worker(gpu, ngpus_per_node, args):
 
     
     sys.stdout.flush()
-    # kinetics_path = '
-    # kinetics_path = "../i3d_imagenet-pretrained-r50_8xb8-32x2x1-100e_kinetics400-rgb_20220812-e213c223.pth"
+
+
+    # 加载model_target预训练权重
     kinetics_path = "./resnet50-19c8e357.pth"
-    state_dict = torch.load(kinetics_path)
-    new_model_state_dict = model_target.state_dict()
-    state_d = inflate_from_2d_model(state_dict, new_model_state_dict,skipped_keys=['fc'])
-    model_target.load_state_dict(state_d, strict=False)
+    if os.path.exists(kinetics_path):
+        state_dict = torch.load(kinetics_path)
+    else:
+        print("Pretrained weights file not found. Loading from torchvision.models.resnet50(pretrained=True)...")
+        resnet50 = models.resnet50(pretrained=True)
+        state_dict = resnet50.state_dict()
+    if args.backbone_net != 'i3d_pretrained':
+        new_model_state_dict = model_target.state_dict()
+        state_d = inflate_from_2d_model(state_dict, new_model_state_dict,skipped_keys=['fc'])
+        model_target.load_state_dict(state_d, strict=False)
     model_target = model_target.cuda(args.gpu)
 
-    state_dict = torch.load(kinetics_path)
-    new_model_state_dict = model_target1.state_dict()
-    state_d = inflate_from_2d_model(state_dict, new_model_state_dict, skipped_keys=['fc'])
-    model_target1.load_state_dict(state_d, strict=False)
+    if args.backbone_net != 'i3d_pretrained':
+        new_model_state_dict = model_target1.state_dict()
+        state_d = inflate_from_2d_model(state_dict, new_model_state_dict, skipped_keys=['fc'])
+        model_target1.load_state_dict(state_d, strict=False)
     model_target1 = model_target1.cuda(args.gpu)
-    # print("Loaded keys:", checkpoint['state_dict'].keys())
-    # print("Model keys:", model_target.state_dict().keys())
-    # exit(0)
 
+    # 加载model_budget预训练权重
     sys.stdout.flush()
     imagenet_path = "./resnet50-19c8e357.pth"
-    checkpoint = torch.load(imagenet_path)
+    if os.path.exists(imagenet_path):
+        checkpoint = torch.load(imagenet_path)
+    else:
+        print("Pretrained weights file not found. Loading from torchvision.models.resnet50(pretrained=True)...")
+        resnet50 = models.resnet50(pretrained=True)
+        checkpoint = resnet50.state_dict()
     model_budget.load_state_dict(checkpoint, strict= False)
     model_budget = model_budget.cuda(args.gpu)
 
@@ -338,14 +362,11 @@ def main_worker(gpu, ngpus_per_node, args):
     model_budget1 = model_budget1.cuda(args.gpu)
 
 
-    total_epochs= 50
+    total_epochs= args.epochs
 
     save_dest = args.work_dir
     if not os.path.isdir(save_dest):
         os.mkdir(save_dest)
-            
-    # from pdb import set_trace
-    # set_trace()
 
     ctr=0
     while ctr<1:
@@ -357,8 +378,12 @@ def main_worker(gpu, ngpus_per_node, args):
         params_b = model_budget.parameters()
         optimizer_t = torch.optim.SGD(params_t, args.lr, momentum=args.momentum, weight_decay=args.weight_decay, nesterov=args.nesterov)
         optimizer_b = torch.optim.SGD(params_b, args.lr, momentum=args.momentum, weight_decay=args.weight_decay, nesterov=args.nesterov)
-        scheduler_t = lr_scheduler.CosineAnnealingLR(optimizer_t, T_max=total_epochs, eta_min=1e-7, verbose=True)
-        scheduler_b = lr_scheduler.CosineAnnealingLR(optimizer_b, T_max=total_epochs, eta_min=1e-7, verbose=True)
+        scheduler_t = lr_scheduler.CosineAnnealingLR(optimizer_t, T_max=total_epochs, eta_min=1e-7)
+        scheduler_b = lr_scheduler.CosineAnnealingLR(optimizer_b, T_max=total_epochs, eta_min=1e-7)
+
+        best_degrad_score = None
+        best_degrad_state = None
+        best_degrad_epoch = None
         
         for epoch in range(args.start_epoch, total_epochs):
             
@@ -382,7 +407,6 @@ def main_worker(gpu, ngpus_per_node, args):
             if args.distributed:
                 dist.barrier()
 
-
             print('Train: [{:03d}/{:03d}]\tLoss: {:4.4f}\tTopT@1: {:.4f}\tTopB@1: {:.4f}\t'
                       'Speed: {:.2f} ms/batch\tData loading: {:.2f} ms/batch'.format(
                         epoch + 1, total_epochs, train_losses, trainT_top1, trainB_top1, train_speed * 1000.0,
@@ -391,6 +415,22 @@ def main_worker(gpu, ngpus_per_node, args):
             print('Val  : [{:03d}/{:03d}]\tLoss: {:4.4f}\tTopT@1: {:.4f}\tTopB@1: {:.4f}\t'
                       'Speed: {:.2f} ms/batch'.format(epoch + 1, total_epochs, val_losses, valT_top1,
                                                       valB_top1, val_speed * 1000.0),flush=True)
+
+            degrad_score = valT_top1.item() - valB_top1.item()
+            if epoch >= 20 and (best_degrad_score is None or degrad_score > best_degrad_score):
+                best_degrad_score = degrad_score
+                best_degrad_epoch = epoch
+                best_degrad_state = {k: v.cpu().clone() for k, v in model_degrad.state_dict().items()}
+                best_degrad_path = os.path.join(save_dest, 'model_degrad_best_{}.ckpt'.format(ctr))
+                torch.save({
+                    'net': model_degrad,
+                    'epoch': epoch,
+                    'state_dict': best_degrad_state,
+                    'acc': valT_top1,
+                    'privacy_acc': valB_top1,
+                    'optimizer': optimizer_t.state_dict(),
+                    'scheduler': scheduler_t.state_dict()
+                }, best_degrad_path)
 
             is_best = valT_top1
             best_top1 = valT_top1
@@ -426,6 +466,11 @@ def main_worker(gpu, ngpus_per_node, args):
             torch.save(save_dict, save_dest+'/'+ 'model_budget_'+str(ctr)+'.ckpt')        
         #----------------- END OF Adv TRAINING------------------#
 
+        # if best_degrad_state is not None:
+        #     model_degrad.load_state_dict(best_degrad_state)
+        #     print('Loaded best adversarial model_degrad from epoch {} with score {:.4f}'.format(best_degrad_epoch, best_degrad_score))
+        
+
         
         # #----------------- START OF TARGET MODEL TRAINING------------------#
         # # TARGET 评估 , 锁 anonymizer 参数， 只更新 target
@@ -439,7 +484,7 @@ def main_worker(gpu, ngpus_per_node, args):
 
         params = model_target1.parameters()
         optimizer = torch.optim.SGD(params, args.lr, momentum=args.momentum, weight_decay=args.weight_decay, nesterov=args.nesterov)
-        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7, verbose=True)
+        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7)
 
         for epoch in range(args.start_epoch, total_epochs):
             print('\n Running Target Model Now')
@@ -488,7 +533,7 @@ def main_worker(gpu, ngpus_per_node, args):
         
         params = model_budget1.parameters()
         optimizer = torch.optim.SGD(params, args.lr, momentum=args.momentum, weight_decay=args.weight_decay, nesterov=args.nesterov)
-        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7, verbose=True)
+        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max= total_epochs, eta_min=1e-7)
 
         for epoch in range(args.start_epoch, total_epochs):
             print('\n Running Budget Model Now')

@@ -35,7 +35,7 @@ def arg_parser():
     # training setting
     parser.add_argument('--gpu',default=0, type=int, help='comma separated list of GPU(s) to use.')
     
-    parser.add_argument('--alpha',default=6, type=int, help='privacy alpha')
+    parser.add_argument('--alpha',default=6, type=float, help='privacy alpha')
     
     parser.add_argument('--disable_cudnn_benchmark', dest='cudnn_benchmark', action='store_false',
                         help='Disable cudnn to search the best mode (avoid OOM)')
@@ -43,10 +43,10 @@ def arg_parser():
                         metavar='N', help='mini-batch size (default: 256)')
     parser.add_argument('--lr', '--learning-rate', default=0.01, type=float,
                         metavar='LR', help='initial learning rate')
-    parser.add_argument('--cutoff', default=0.2, type=float, help='curoff')
+    parser.add_argument('--cutoff', default=0.4, type=float, help='curoff')
     parser.add_argument('--lr_scheduler', default='multisteps', type=str,
                         help='learning rate scheduler',
-                        choices=['step', 'multisteps', 'cosine', 'plateau'])
+                        choices=['step', 'multisteps', 'cosine', 'plateau' ,'warm_restart'])
     parser.add_argument('--lr_steps', default=[50, 100, 150], type=float, nargs="+",
                         metavar='LRSteps', help='[step]: use a single value: the periodto decay '
                                                 'learning rate by 10. '
@@ -56,12 +56,16 @@ def arg_parser():
                         help='enable nesterov momentum optimizer')
     parser.add_argument('--weight-decay', '--wd', default=1e-5, type=float,
                         metavar='W', help='weight decay (default: 1e-5)')
-    parser.add_argument('--epochs', default=200, type=int, metavar='N',
+    parser.add_argument('--epochs', default=80, type=int, metavar='N',
                         help='number of total epochs to run')
     parser.add_argument('--resume', default='', type=str, metavar='PATH',
                         help='path to latest checkpoint (default: none)')
     parser.add_argument('--pretrained', dest='pretrained', type=str, metavar='PATH',
                         help='use pre-trained model')
+    parser.add_argument('--use-pytorchvideo', dest='use_pytorchvideo', action='store_true',
+                        help='use pytorchvideo i3d_r50 model instead of custom i3d_resnet')
+    parser.add_argument('--pytorchvideo-pretrained', dest='pytorchvideo_pretrained', action='store_true',
+                        help='load pytorchvideo pretrained Kinetics weights when using --use-pytorchvideo')
     parser.add_argument('--start-epoch', default=0, type=int, metavar='N',
                         help='manual epoch number (useful on restarts)')
     parser.add_argument('--clip_gradient', '--cg', default=None, type=float,
@@ -87,8 +91,8 @@ def arg_parser():
                              'for data loader during the evaluation.')
     parser.add_argument('--dense_sampling', action='store_true',
                         help='perform dense sampling for data loader')
-    parser.add_argument('--augmentor_ver', default='v1', type=str, choices=['v1', 'v2'],
-                        help='[v1] TSN data argmentation, [v2] resize the shorter side to `scale_range`')
+    parser.add_argument('--augmentor_ver', default='v1', type=str, choices=['v1', 'v2', 'v3'],
+                        help='[v1] TSN data argmentation, [v2] resize the shorter side to `scale_range`, [v3] for cspnet')
     parser.add_argument('--scale_range', default=[240, 250], type=int, nargs="+",
                         metavar='scale_range', help='scale range for augmentor v2')
     parser.add_argument('--modality', default='rgb', type=str, help='rgb or flow',

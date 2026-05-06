@@ -1,1 +1,0 @@
-ffmpeg -i /data/zhengqingfeng/SBU_/EncryptStream/s04s02_01_002.264 -f image2 visual69/%06d.png
